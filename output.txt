@@ -1,0 +1,577 @@
+=== PAGE 1 ===
+SKYGUARD
+GPU-Accelerated 4D Drone Trajectory Conflict Detection
+Detailed Project Blueprint, Technical Design and IEEE Research Plan
+A parallel programming research project using sequential C++, OpenMP and
+CUDA, with a proposed density-aware adaptive GPU scheduling method.
+Document purpose
+This document explains the project from the problem definition to implementation, algorithms, GPU
+parallelism, experiments, evaluation, demo, risks and paper structure. It is written in straightforward
+language, with technical details included where they are necessary.
+Research status
+Project proposal and initial synthetic trajectory generation are established in the project discussion.
+The exact detector, CPU/GPU implementations, adaptive scheduler and performance results are still
+to be built and validated. No performance improvement or publication outcome is claimed in this
+document.
+Prepared: 10 November 2026
+SKYGUARD | Detailed Project and Research Blueprint Page 1
+
+=== PAGE 2 ===
+Contents
+● 1. Executive summary
+● 2. Problem background and motivation
+● 3. Project scope and boundaries
+● 4. What exactly counts as a drone conflict
+● 5. Synthetic trajectory dataset
+● 6. System architecture and processing pipeline
+● 7. Parallel programming: where and how it is used
+● 8. Proposed research contribution
+● 9. Algorithms and implementation plan
+● 10. Experimental design and performance metrics
+● 11. Correctness, testing and validation
+● 12. Demo design and expected outputs
+● 13. Development timeline and milestones
+● 14. Risks, limitations and decisions
+● 15. Suggested project folder structure
+● 16. IEEE paper outline
+● 17. Glossary
+● 18. Immediate next actions
+● 19. Selected literature and reading directions
+A key principle throughout: correctness first, then optimization. A fast detector that misses real
+conflicts is not a successful result.
+1. Executive summary
+SKYGUARD is a simulation and parallel-computing research project. It studies how to detect potential
+conflicts between drone flight trajectories efficiently when many drones share the same airspace.
+Each drone has a planned route made of time-stamped 3D positions. The system checks whether any two
+drones get too close horizontally and vertically at the same time. The same detection problem will be
+implemented in several ways:
+Implementation Purpose
+Sequential C++ A simple reference implementation that checks work one task at a time.
+OpenMP C++ Uses multiple CPU cores to process independent work in parallel.
+Basic CUDA Uses GPU threads and blocks to process many candidate checks concurrently.
+Adaptive CUDA Changes how candidate-pair work is divided when some space-time regions are much busier
+(proposed) than others.
+The central research question is:
+Can density-aware adaptive GPU task scheduling improve the performance of continuous-time 4D
+drone trajectory conflict detection under highly non-uniform spatiotemporal traffic distributions,
+while preserving exact conflict-detection results?
+SKYGUARD | Detailed Project and Research Blueprint Page 2
+
+=== PAGE 3 ===
+In simple Hinglish: jab kuch areas mein bahut saare drones hote hain aur kuch areas almost empty hote
+hain, kya hum GPU ke workers ko smartly kaam baant kar conflict detection faster kar sakte hain—without
+missing any actual conflict?
+2. Problem background and motivation
+2.1 Why this problem matters
+Urban drone delivery, inspection and other low-altitude operations may put many drones into shared
+airspace. A traffic-management system needs to identify pairs of planned trajectories that may violate a
+chosen separation requirement.
+The computational challenge grows as the number of drones increases. A simple all-pairs approach
+compares every drone with every other drone. For N drones, the number of unique pairs is N(N-1)/2. This
+grows approximately quadratically.
+Number of drones Unique all-pairs comparisons
+100 4,950
+1,000 499,500
+5,000 12,497,500
+10,000 49,995,000
+20,000 199,990,000
+This does not mean every pair needs a full geometric calculation. Many pairs can be rejected cheaply
+because their flight times do not overlap or they are too far apart. Candidate filtering is therefore a major
+part of the design.
+2.2 Why GPU parallel programming fits
+Many candidate-pair checks are independent: one pair can be evaluated without waiting for another pair's
+distance calculation. That creates parallel work. A GPU can run a large number of small calculations
+concurrently, provided the work is organized and memory is accessed efficiently.
+The challenge is that work may not be evenly distributed. A dense region can create a very large number
+of candidate pairs, while sparse regions create very few. This is the workload-imbalance problem that the
+proposed adaptive scheduler will investigate.
+3. Project scope and boundaries
+3.1 What the project will do
+● Generate or load simulated drone trajectories with timestamps and 3D coordinates.
+● Identify pairs of drones whose predicted separation violates configurable thresholds at the same time.
+● Build a correctness-focused sequential C++ reference detector.
+● Create OpenMP and CUDA implementations of the same detection task.
+● Investigate spatial-temporal candidate filtering and density-aware GPU task scheduling.
+● Compare performance across uniform, clustered and highly clustered traffic.
+● Produce repeatable benchmark results and a visual demonstration.
+3.2 What the project will not claim
+● It is not a certified operational drone traffic-management or collision-avoidance system.
+SKYGUARD | Detailed Project and Research Blueprint Page 3
+
+=== PAGE 4 ===
+● It does not control real drones or issue flight commands.
+● It does not prove that a route is legally safe under aviation regulations.
+● It does not initially predict uncertain real-world trajectories using machine learning.
+● Synthetic data does not establish real-world safety or operational effectiveness.
+Keep the first research question narrow. Do not add neural networks, route optimization, live drone
+feeds or a large web application before the core parallel algorithm is working.
+4. What exactly counts as a drone conflict?
+4.1 Trajectory representation
+A drone trajectory is a time-dependent 3D position:
+Pᵢ(t) = (xᵢ(t), yᵢ(t), zᵢ(t))
+Here x and y represent horizontal coordinates in metres, z is altitude in metres, and t is time in seconds.
+The current dataset stores a sequence of time-stamped waypoints. Consecutive waypoints define straight,
+piecewise-linear trajectory segments.
+4.2 Separation thresholds
+For the initial controlled experiments, use these illustrative thresholds:
+Parameter Initial value Meaning
+D_H 30 metres Minimum horizontal separation threshold.
+D_V 10 metres Minimum vertical separation threshold.
+These are experimental parameters only. They are not universal legal or safety standards. The applicable
+separation requirements depend on aircraft, airspace, jurisdiction and operating rules.
+4.3 Conflict definition
+For drones i and j, horizontal separation is:
+d_H(t) = √[(xᵢ(t) − xⱼ(t))² + (yᵢ(t) − yⱼ(t))²]
+Vertical separation is:
+d_V(t) = |zᵢ(t) − zⱼ(t)|
+A conflict exists if there is at least one time t during which both trajectories are active and both conditions
+hold:
+d_H(t) ≤ D_H AND d_V(t) ≤ D_V
+The AND is essential. If horizontal distance is small but altitude difference is large, the pair is not a conflict
+under this model. The two threshold conditions must be true at the same time.
+4.4 Examples
+Case Horizontal Vertical Same time? Outcome
+A 20 m 5 m Yes Conflict
+B 20 m 15 m Yes No conflict
+C 40 m 5 m Yes No conflict
+D 20 m 5 m No No conflict
+SKYGUARD | Detailed Project and Research Blueprint Page 4
+
+=== PAGE 5 ===
+4.5 Why continuous-time checking matters
+Checking only stored waypoint positions can miss a conflict that happens between two waypoints. For this
+reason, the reference detector should evaluate the continuous piecewise-linear motion between
+waypoints rather than checking only the waypoint samples.
+4.6 Continuous-time segment calculation
+Take one segment from each drone. First find their shared time interval [t₀, t₁]. If there is no overlap, the
+segments cannot conflict.
+Within the shared interval, let τ = t − t₀. For linear segments, relative horizontal position has the form
+r_H(τ) = (aₓ + bₓτ, aᵧ + bᵧτ), and relative vertical position has the form r_z(τ) = a_z + b_zτ.
+The horizontal condition becomes a quadratic inequality:
+(aₓ + bₓτ)² + (aᵧ + bᵧτ)² ≤ D_H²
+Solve this inequality to find the time interval(s) when horizontal separation is within the threshold. Solve
+|a_z + b_zτ| ≤ D_V for the vertical-valid interval. Intersect the horizontal-valid interval, vertical-valid
+interval and shared segment interval. A non-empty intersection means a conflict. The implementation
+must handle zero relative velocity, boundary contact, numerical tolerances and degenerate intervals.
+This continuous-time method is the intended correctness reference. The exact implementation
+should be independently unit-tested before any optimized version is trusted.
+5. Synthetic trajectory dataset
+5.1 Current dataset status
+The project discussion records an initial generated bundle containing three scenarios. Each scenario has
+1,000 drones and nine waypoints per drone, giving 9,000 waypoint rows per scenario and 27,000 rows
+total.
+Scenario Drones Waypoints per drone Total rows
+Uniform 1,000 9 9,000
+Clustered 1,000 9 9,000
+Highly clustered 1,000 9 9,000
+Total 3,000 — 27,000
+5.2 Meaning of the scenarios
+● Uniform: drones are spread relatively evenly across the simulated area.
+● Clustered: more drones travel through selected areas or hubs.
+● Highly clustered: a large share of drones are concentrated in a small number of areas.
+The exact spatial distribution must be checked from the CSV files. A scenario label alone does not prove
+that the actual trajectory segments create a highly skewed candidate workload.
+SKYGUARD | Detailed Project and Research Blueprint Page 5
+
+=== PAGE 6 ===
+5.3 Dataset columns
+Column Meaning
+drone_id Unique identifier for a drone.
+waypoint_index Order of this waypoint in the drone's route.
+t_s Timestamp in seconds.
+x_m, y_m Horizontal position in metres.
+z_m Altitude in metres.
+speed_to_next_mps Speed for the segment to the next waypoint, if supplied.
+5.4 Dataset validation checklist
+● Every drone has the expected waypoint count and ordered waypoint indices.
+● Timestamps increase along each drone's route.
+● Coordinates and altitude are within the intended simulation boundaries.
+● Segment speeds are physically plausible for the chosen synthetic scenario.
+● The random seed and generator configuration are saved.
+● The same input files are used by sequential, OpenMP and CUDA versions.
+● The generator can create larger datasets such as 5K, 10K and 20K drones for scaling tests.
+Synthetic data is appropriate for controlled experiments because traffic distribution, drone count
+and route geometry can be changed deliberately. It must be described honestly as simulated data.
+6. System architecture and processing pipeline
+The planned end-to-end pipeline is:
+Stage What happens
+1. Input Read drone waypoints and simulation configuration.
+2. Segment conversion Convert consecutive waypoints into time-stamped linear segments.
+3. Candidate generation Find segment pairs that could possibly violate separation.
+4. Exact checking Apply the continuous-time horizontal and vertical separation test.
+5. Result aggregation Store drone IDs, conflict interval and closest separation information.
+6. Validation Compare optimized output with the trusted reference detector.
+7. Benchmarking Measure preprocessing, candidate generation, checking and total time.
+A crucial design rule: candidate generation must be conservative. It may produce extra candidates, but it
+must never discard a pair that could be a real conflict. The exact checker removes false candidates.
+6.1 Candidate filtering
+Before calculating exact distance, use cheap tests:
+1 Reject pairs whose time intervals do not overlap.
+2 Use conservative spatial bounds to reject segments that cannot approach within the chosen threshold.
+3 Only send remaining candidates to the exact continuous-time checker.
+SKYGUARD | Detailed Project and Research Blueprint Page 6
+
+=== PAGE 7 ===
+This reduces expensive calculations. However, the cost of building the index, sorting data, moving data to
+the GPU and collecting results must be counted in end-to-end timing.
+7. Parallel programming: where and how it is
+used
+7.1 Sequential C++
+The sequential version processes candidate checks one after another. It is the simplest reference for
+correctness and performance. It is not expected to be the fastest version.
+7.2 OpenMP: CPU parallelism
+OpenMP lets multiple CPU cores process independent candidate-pair checks at the same time. For
+example, one group of loop iterations can be handled by one CPU thread while other iterations are
+handled by other threads.
+OpenMP concepts from the course: parallel regions, parallel for, scheduling, reduction, critical sections
+and avoiding race conditions. Each thread should write to a safe private or partitioned result buffer;
+shared result collection must be designed carefully.
+7.3 CUDA: GPU parallelism
+CUDA runs functions called kernels on the GPU. A kernel launches many threads arranged into blocks, and
+blocks form a grid.
+CUDA term Simple explanation in this project
+Kernel The GPU function that evaluates candidate-pair tasks.
+Thread A small worker assigned one pair or a small chunk of pair work.
+Block A group of GPU threads scheduled together.
+Grid All blocks launched for a kernel.
+Global memory GPU memory used to store trajectory segments and results.
+Shared memory Fast memory shared by threads within one block, useful only if access patterns justify it.
+Synchronization Coordination required when threads share data or results.
+A straightforward CUDA mapping assigns each thread a candidate pair or a tile of candidate pairs. The
+thread loads the two segments, checks time overlap, evaluates the exact separation condition and writes
+a result if a conflict is found.
+7.4 Adaptive CUDA: proposed research method
+The proposed idea is to estimate how much candidate-pair work each spatiotemporal region creates and
+divide the work accordingly.
+Region type Possible scheduling strategy
+Low density Process a small candidate list with a compact task.
+Medium density Use a larger work unit or a conventional block assignment.
+High density Split the pair list into smaller tiles and distribute tiles across multiple blocks or a work queue.
+This is a research hypothesis, not a proven improvement. The adaptive method may be slower on small or
+uniform workloads because estimating density, sorting, splitting and scheduling work all add overhead.
+SKYGUARD | Detailed Project and Research Blueprint Page 7
+
+=== PAGE 8 ===
+7.5 Important GPU engineering issues
+● Memory layout: store segment data contiguously so neighboring threads can access data efficiently.
+● Branch divergence: threads in one warp taking very different execution paths can reduce efficiency.
+● Load imbalance: some blocks may receive far more candidate pairs than others.
+● Atomic operations: avoid excessive contention when many threads append conflicts to one shared
+output counter.
+● Overflow: allocate output buffers safely; the number of detected conflicts can be large.
+● Launch overhead: very small kernels may not benefit from GPU execution.
+● Transfers: host-to-device and device-to-host transfer times must be included in end-to-end
+measurements.
+8. Proposed research contribution
+8.1 What is already known
+GPU collision detection, spatial subdivision, drone-airspace conflict detection and GPU load balancing are
+established research areas. Therefore, none of the following is a valid novelty claim by itself: using CUDA,
+dividing airspace into cells, using a GPU grid, or balancing GPU work in general.
+8.2 Candidate contribution
+Density-Aware Adaptive GPU Scheduling for 4D Trajectory Conflict Detection
+The research will investigate whether a scheduling strategy specialized for spatiotemporal trajectory
+candidate pairs can reduce the effect of highly uneven region occupancy. It will estimate candidate
+workload per region, split overloaded regions into tiles, and distribute these tiles across GPU blocks or a
+task queue.
+8.3 Research question
+Can density-aware adaptive GPU task scheduling improve the performance of continuous-time 4D
+drone trajectory conflict detection under highly non-uniform spatiotemporal traffic distributions,
+while preserving exact conflict-detection results?
+8.4 Hypotheses to test
+Hypothesis Evidence needed
+H1: Traffic distribution changes At equal drone counts, measure candidate counts and runtimes for uniform
+workload. and clustered traffic.
+H2: Static scheduling can suffer Measure per-block or per-task work and execution-time variation.
+imbalance.
+H3: Adaptive scheduling helps on Show lower end-to-end time than strong static CUDA baselines on held-out
+skewed workloads. clustered scenarios.
+H4: Adaptation has a cost. Measure preprocessing and scheduling overhead; identify cases where
+adaptive scheduling loses.
+Do not claim the gap is novel until a more exhaustive search of IEEE Xplore, ACM Digital Library, Scopus
+and Google Scholar has checked closely related adaptive collision-detection and irregular-GPU scheduling
+methods.
+SKYGUARD | Detailed Project and Research Blueprint Page 8
+
+=== PAGE 9 ===
+9. Algorithms and implementation plan
+9.1 Version A: all-pairs reference
+For small datasets, compare every pair of drones and every overlapping pair of trajectory segments. This
+is simple and useful as a correctness reference, but expensive at large N.
+9.2 Version B: sequential with conservative filtering
+Add time-overlap checks and conservative spatial bounds before the exact continuous-time calculation.
+Keep the exact detector unchanged.
+9.3 Version C: OpenMP
+Parallelize independent candidate-pair tasks. Test static, dynamic and guided scheduling where
+appropriate. Avoid unsafe shared writes.
+9.4 Version D: basic CUDA
+Transfer compact segment arrays and candidate-pair indices to the GPU. Launch a kernel to evaluate
+tasks. Collect results in a safe output structure.
+9.5 Version E: adaptive CUDA
+Estimate workload per region, split overloaded candidate lists into pair tiles, schedule tiles across blocks,
+and compare the complete pipeline with the best non-adaptive CUDA baseline.
+9.6 Suggested pseudocode
+For each pair of trajectory segments: find the common time interval; if there is no overlap, reject;
+derive relative motion over the overlap; solve the horizontal threshold interval; solve the vertical
+threshold interval; intersect the intervals; if the intersection is non-empty, emit the drone pair and
+conflict interval.
+10. Experimental design and performance metrics
+10.1 Traffic scenarios
+Scenario Purpose
+Uniform Baseline where region occupancy is relatively even.
+Clustered Moderate workload skew.
+Highly clustered Stress test for overloaded regions.
+10.2 Scale experiment
+Drone count Purpose
+100 Debugging and correctness.
+500 Small benchmark.
+1,000 Initial generated dataset scale.
+5,000 Scaling experiment.
+10,000 Larger workload.
+20,000 Stress test if memory and runtime permit.
+SKYGUARD | Detailed Project and Research Blueprint Page 9
+
+=== PAGE 10 ===
+10.3 Baselines
+● Sequential all-pairs exact reference for smaller cases.
+● Sequential filtered candidate generation plus exact checking.
+● OpenMP with at least one sensible scheduling strategy.
+● Basic CUDA using a static candidate assignment.
+● A strong non-adaptive CUDA candidate-generation and checking pipeline.
+● The proposed adaptive CUDA implementation.
+10.4 Metrics
+Metric Why it matters
+End-to-end runtime Actual time from input-ready data to final conflict output.
+Kernel runtime Time spent executing GPU kernels; report separately from total time.
+Candidate-pair count Shows how much work filtering removes.
+Preprocessing/index time Captures the cost of building spatial-temporal structures.
+Scheduling overhead Shows the cost of estimating density and distributing tasks.
+Memory use Important for the laptop GPU's available VRAM.
+Speedup Sequential runtime divided by the compared implementation runtime.
+Correctness Missed conflicts, extra conflicts and interval differences against reference.
+Load balance Variation in work or execution time across blocks/tasks, where measurable.
+10.5 Experimental controls
+● Use identical input data and conflict thresholds for all implementations.
+● Warm up GPU kernels before timing.
+● Repeat runs and report median plus spread (for example, interquartile range).
+● Record GPU model, driver, CUDA toolkit, compiler, flags and power/thermal conditions.
+● Report data-transfer and preprocessing costs.
+● Use a held-out set of random seeds or traffic configurations when tuning adaptive policy parameters.
+● Do not tune and evaluate on the same exact traffic instances only.
+● Never invent or extrapolate performance results.
+Speedup formula: speedup = reference execution time / tested execution time. State clearly which
+reference time is used and whether timing is kernel-only or end-to-end.
+SKYGUARD | Detailed Project and Research Blueprint Page 10
+
+=== PAGE 11 ===
+11. Correctness, testing and validation
+11.1 Essential test cases
+Test Expected result
+Two drones are far apart. No conflict.
+Horizontal and vertical separation both Conflict.
+violate thresholds at same time.
+Horizontal separation violates but No conflict.
+vertical separation does not.
+Vertical separation violates but No conflict.
+horizontal separation does not.
+Paths cross at different times. No conflict if separation is safe at every shared time.
+Conflict occurs between stored Conflict must be detected.
+waypoints.
+Trajectories have no common time No conflict.
+interval.
+Trajectories touch threshold exactly. Apply the chosen <= boundary rule consistently.
+Zero relative velocity. No divide-by-zero or invalid interval.
+Multiple segment boundaries. No missed or duplicated conflict interval.
+11.2 Reference comparison
+For each test dataset, compare the conflict-pair set and time intervals from OpenMP and CUDA with the
+sequential exact reference. The optimized versions should match within a documented floating-point
+tolerance. Compare unique drone pairs and merged conflict intervals, not just the total number of output
+rows.
+11.3 False positives and false negatives
+A false negative is a real conflict missed by the detector. A false positive is a pair reported as a conflict
+when the exact model says it is not. Conservative candidate generation can produce extra candidates, but
+the final exact checker should remove false positives.
+The main correctness requirement is that candidate filtering must not create false negatives.
+12. Demo design and expected outputs
+The final demonstration should make the parallel-computing contribution visible without turning the
+project into a large frontend project.
+● Choose a traffic scenario: uniform, clustered or highly clustered.
+● Choose drone count and separation thresholds.
+● Run sequential, OpenMP, basic CUDA and adaptive CUDA.
+● Show the number of candidate pairs and detected conflict pairs.
+● Display runtime breakdown and speedup.
+● Visualize a small sample of trajectories and highlight detected conflict pairs and conflict time intervals.
+● Show that all implementations produce matching conflict results.
+SKYGUARD | Detailed Project and Research Blueprint Page 11
+
+=== PAGE 12 ===
+A simple 2D or 3D visualization is enough. The core evaluation is the algorithm and its measured
+performance, not the visual appearance.
+13. Development timeline and milestones
+Weeks Work Milestone
+1–2 Literature review, define conflict model, confirm research gap. Research question and experiment
+plan.
+3–4 C++/CUDA setup, dataset validation, segment representation. Buildable project and validated inputs.
+5–6 Sequential continuous-time detector and unit tests. Trusted reference detector.
+7–8 Candidate filtering and OpenMP implementation. Correct CPU parallel baseline.
+9–10 Basic CUDA implementation and result validation. Correct GPU baseline.
+11–12 Adaptive scheduler and profiling. Proposed algorithm implemented.
+13–14 Full benchmarks, plots, demo and paper draft. Evidence-backed results.
+15–16 Repeat experiments, fix issues, final paper and presentation. Final submission package.
+This is a planning estimate, not a guarantee. If the literature review finds that the proposed scheduler is
+already covered, revise the research contribution before investing heavily in implementation.
+14. Risks, limitations and decisions
+Risk Why it matters Response
+Novelty overlap Existing GPU collision and load-balancing Do a focused literature and citation-chain search before
+research may already cover the idea. claiming novelty.
+Incorrect conflict A fast but incorrect detector invalidates Build continuous-time reference and unit tests first.
+logic results.
+Missed candidates Spatial filtering may discard true conflicts. Use conservative bounds and compare against all-pairs
+reference on small cases.
+Adaptive overhead Density estimation and task splitting may Measure overhead and identify workload conditions
+cost more than they save. where adaptation helps.
+GPU memory limit Large candidate lists and outputs can Use compact structures, chunking and controlled scale
+exceed available VRAM. tests.
+Synthetic-data Artificial routes may not represent real Describe results as controlled simulation and seek real
+realism traffic. data only if available and permitted.
+Overclaiming Simulation thresholds are not certified State clearly that this is not a safety-certified system.
+safety operational rules.
+14.1 Hardware and software
+The user's available development machine has been described as an HP Victus laptop with an NVIDIA RTX
+3050 laptop GPU and 6 GB VRAM, 16 GB system RAM and a Ryzen 7 CPU. This is suitable for a research
+prototype and moderate simulation sizes. Actual feasible dataset size depends on data layout, candidate
+count, memory use, thermal limits and software configuration.
+● C++ compiler compatible with the installed CUDA toolkit.
+● CUDA Toolkit and NVIDIA driver compatible with the GPU.
+● OpenMP support in the C++ compiler.
+SKYGUARD | Detailed Project and Research Blueprint Page 12
+
+=== PAGE 13 ===
+● Python for dataset generation, analysis and plots.
+● NVIDIA Nsight tools for profiling, where supported.
+● Git for version control and reproducible experiment history.
+15. Suggested project folder structure
+Use a small, modular structure. Keep common trajectory and conflict definitions shared by all
+implementations.
+SKYGUARD/ ├── data/ │ ├── trajectories_uniform.csv │ ├── trajectories_clustered.csv │ └──
+trajectories_highly_clustered.csv ├── src/ │ ├── common/ │ │ ├── trajectory.h │ │ ├── segment.h │ │ └──
+conflict_definition.h │ ├── cpu/ │ │ ├── sequential.cpp │ │ └── candidate_filter.cpp │ ├── openmp/ │ │ └── parallel.cpp │
+└── cuda/ │ ├── basic_cuda.cu │ ├── spatial_index.cu │ └── adaptive_cuda.cu ├── tests/ │ ├── correctness_tests.cpp │
+└── test_data/ ├── benchmarks/ │ ├── benchmark.cpp │ └── experiment_config.json ├── results/ │ ├── timings.csv │
+├── correctness/ │ └── graphs/ ├── scripts/ │ ├── generate_trajectories.py │ └── plot_results.py ├── paper/ ├──
+README.md └── CMakeLists.txt
+Do not put generated results, source code and raw input files into one unstructured directory. Save
+configuration and random seeds alongside benchmark outputs.
+16. IEEE paper outline
+Section What to write
+Abstract Problem, proposed method, experimental setup and actual measured findings.
+Introduction Why scalable trajectory conflict detection matters and what computational challenge is
+studied.
+Related Work Drone conflict detection, GPU broad-phase collision detection, spatial indexing and irregular
+GPU scheduling.
+Problem Definition Trajectory representation, thresholds, continuous-time conflict definition and assumptions.
+Methodology Candidate generation, baseline algorithms and density-aware adaptive scheduler.
+Implementation CPU, OpenMP, CUDA architecture, memory layout and hardware/software details.
+Experimental Setup Datasets, traffic distributions, scales, parameters, baselines and measurement protocol.
+Results Runtime, speedup, overhead, candidate counts, memory and correctness.
+Discussion Where the method helps, where it loses, and why.
+Limitations Synthetic trajectories, deterministic motion, hardware limits and lack of operational
+certification.
+Conclusion What was demonstrated and future work.
+Do not write the results section before the experiments. Do not invent speedups, claim novelty without a
+literature check, or claim real-world safety based on synthetic simulations.
+SKYGUARD | Detailed Project and Research Blueprint Page 13
+
+=== PAGE 14 ===
+17. Glossary: simple explanations
+Term Meaning in simple words
+Trajectory The route a drone follows over time.
+Waypoint One recorded location on the route.
+Trajectory segment The movement between two consecutive waypoints.
+4D Three position dimensions (x, y, z) plus time.
+Conflict Two drones violate horizontal and vertical separation at the same time.
+All-pairs Compare every drone with every other drone.
+Candidate pair A pair that might conflict and needs an exact check.
+Spatial-temporal index A structure that groups objects by where and when they are.
+Sequential One task after another.
+Parallel programming Many independent tasks processed at the same time.
+OpenMP A way to parallelize work across CPU cores.
+CUDA NVIDIA's programming platform for GPU computation.
+Thread A small execution worker.
+Block A group of CUDA threads.
+Load balancing Sharing work so some workers are not overloaded while others sit idle.
+Kernel A function executed by GPU threads.
+Speedup How many times faster one implementation is than a reference.
+False negative A real conflict that the detector misses.
+False positive A pair reported as a conflict when it is not one under the defined model.
+18. Immediate next actions
+The next implementation milestone is not the dashboard and not adaptive CUDA. It is the exact sequential
+reference detector.
+1 Verify the generated CSV files and document their random seeds and generation parameters.
+2 Create a common C++ structure for a waypoint and a trajectory segment.
+3 Convert each drone's consecutive waypoints into piecewise-linear segments.
+4 Implement shared-time-interval calculation for two segments.
+5 Implement continuous-time horizontal and vertical threshold interval solving.
+6 Write small hand-constructed tests for conflict, no-conflict, different-time crossing and
+between-waypoint conflict.
+7 Run the detector on the three 1,000-drone datasets and save conflict pairs and intervals.
+8 Only after correctness passes, add candidate filtering and then OpenMP.
+Definition of done for this milestone: the program compiles, reads all three CSV datasets, creates
+segment records, detects conflicts using the documented continuous-time rule, passes all unit tests,
+and saves reproducible results.
+SKYGUARD | Detailed Project and Research Blueprint Page 14
+
+=== PAGE 15 ===
+19. Selected literature and reading directions
+The following works and resources were identified in the initial project literature discussion. They are
+starting points for reading and citation-chain exploration, not an exhaustive systematic review. Verify the
+final bibliographic details and read the full papers before citing them in a submission.
+● A Comprehensive Survey on Conflict Detection and Resolution in Unmanned Aircraft System Traffic
+Management (2025). IEEE Transactions on Intelligent Transportation Systems. DOI:
+10.1109/TITS.2024.3509339.
+● Assessing the Limits of Centralized Unmanned Aerial Vehicle Conflict Management in U-Space (2023).
+IET Intelligent Transport Systems. DOI: 10.1049/itr2.12426.
+● Automated Flight Planning of High-Density Urban Air Mobility (2021). Transportation Research Part C.
+DOI: 10.1016/j.trc.2021.103324.
+● Scalable FastMDP for Pre-departure Airspace Reservation and Strategic De-conflict (2021). AIAA
+SciTech Forum. GPU-based airspace scheduling.
+● In-flight Fast Conflict-free Trajectory Re-planning Considering UAV Position Uncertainty and Energy
+Consumption (2025). Transportation Research Part C. DOI: 10.1016/j.trc.2024.104988.
+● Probabilistic Modeling and Reasoning of Conflict Detection Effectiveness by Tracking Systems Towards
+Safe Urban Air Mobility Operations (2024). Reliability Engineering & System Safety. DOI:
+10.1016/j.ress.2023.109908.
+● A Deep Learning-Based Trajectory and Collision Prediction Framework for Safe Urban Air Mobility
+(2025). Drones. DOI: 10.3390/drones9070460.
+● Cooperative 4D Trajectory Prediction and Conflict Detection in Integrated Airspace (2026). Algorithms,
+19(1), 32. DOI: 10.3390/a19010032.
+● Improved Conflict Detection and Resolution for Service UAVs in Shared Airspace (2019). IEEE
+Transactions on Vehicular Technology. DOI: 10.1109/TVT.2018.2889459.
+● A Multi-aircraft Conflict Detection and Resolution Method for 4-dimensional Trajectory-based Operation
+(2018). Chinese Journal of Aeronautics. DOI: 10.1016/j.cja.2018.04.017.
+● Broad-Phase Collision Detection with CUDA (2010). GPU Gems 3, NVIDIA. https://developer.nvidia.com/
+gpugems/gpugems3/part-v-physics-simulation/chapter-32-broad-phase-collision-detection-cuda
+● Real-time Collision Culling of a Million Bodies on Graphics Processing Units (2010). ACM Transactions on
+Graphics. DOI: 10.1145/1866158.1866180.
+● GPU-based Parallel Collision Detection for Fast Motion Planning (2012). The International Journal of
+Robotics Research. DOI: 10.1177/0278364911429335.
+● CUIRRE: An Open-source Library for Load Balancing and Characterizing Irregular Applications on GPUs
+(2014). Journal of Parallel and Distributed Computing.
+Search terms for the next literature-review pass
+● GPU-based 4D trajectory conflict detection
+● Adaptive broad-phase collision detection on GPUs
+● Skew-aware GPU task scheduling
+● Dynamic spatial subdivision and overloaded grid cells
+● GPU work queues and irregular workloads
+● UAV traffic conflict detection with continuous-time trajectory segments
+Literature caution: the initial review indicates that GPU airspace scheduling, spatial partitioning and
+GPU load balancing already exist. The proposed contribution must be differentiated from the closest
+SKYGUARD | Detailed Project and Research Blueprint Page 15
+
+=== PAGE 16 ===
+prior methods, and any claim that no prior work has addressed the exact combination must be
+supported by a systematic search.
+Final project principle
+First make the detector correct. Then make it efficient. Then prove, with repeatable experiments,
+whether the proposed adaptive GPU method is actually better. That sequence is the foundation of a
+credible parallel-programming project and an IEEE paper.
+SKYGUARD | Detailed Project and Research Blueprint Page 16
+

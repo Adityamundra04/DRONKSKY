@@ -1,0 +1,137 @@
+[
+  {
+    "scenario": "uniform",
+    "seed": 20261109,
+    "num_drones": 1000,
+    "waypoints_per_drone": 9,
+    "waypoint_rows": 9000,
+    "area_size_m": 10000.0,
+    "simulation_horizon_s": 1200.0,
+    "flight_duration_s": 600.0,
+    "start_time_window_s": [
+      0.0,
+      600.0
+    ],
+    "waypoint_spacing_s": 75.0,
+    "coordinate_system": "local Cartesian x/y in metres; z is altitude in metres",
+    "trajectory_interpolation": "piecewise linear between consecutive waypoints",
+    "hub_centres_m": [
+      [
+        2000.0,
+        2000.0
+      ],
+      [
+        8000.0,
+        2000.0
+      ],
+      [
+        2000.0,
+        8000.0
+      ],
+      [
+        8000.0,
+        8000.0
+      ]
+    ],
+    "hub_sampling_weights": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "average_segment_speed_mps": 9.584078,
+    "minimum_segment_speed_mps": 2.772525,
+    "maximum_segment_speed_mps": 20.980896,
+    "csv_file": "trajectories_uniform.csv"
+  },
+  {
+    "scenario": "clustered",
+    "seed": 20261109,
+    "num_drones": 1000,
+    "waypoints_per_drone": 9,
+    "waypoint_rows": 9000,
+    "area_size_m": 10000.0,
+    "simulation_horizon_s": 1200.0,
+    "flight_duration_s": 600.0,
+    "start_time_window_s": [
+      0.0,
+      600.0
+    ],
+    "waypoint_spacing_s": 75.0,
+    "coordinate_system": "local Cartesian x/y in metres; z is altitude in metres",
+    "trajectory_interpolation": "piecewise linear between consecutive waypoints",
+    "hub_centres_m": [
+      [
+        2000.0,
+        2000.0
+      ],
+      [
+        8000.0,
+        2000.0
+      ],
+      [
+        2000.0,
+        8000.0
+      ],
+      [
+        8000.0,
+        8000.0
+      ]
+    ],
+    "hub_sampling_weights": [
+      0.25,
+      0.25,
+      0.25,
+      0.25
+    ],
+    "average_segment_speed_mps": 11.661554,
+    "minimum_segment_speed_mps": 8.121015,
+    "maximum_segment_speed_mps": 17.846649,
+    "csv_file": "trajectories_clustered.csv"
+  },
+  {
+    "scenario": "highly_clustered",
+    "seed": 20261109,
+    "num_drones": 1000,
+    "waypoints_per_drone": 9,
+    "waypoint_rows": 9000,
+    "area_size_m": 10000.0,
+    "simulation_horizon_s": 1200.0,
+    "flight_duration_s": 600.0,
+    "start_time_window_s": [
+      0.0,
+      600.0
+    ],
+    "waypoint_spacing_s": 75.0,
+    "coordinate_system": "local Cartesian x/y in metres; z is altitude in metres",
+    "trajectory_interpolation": "piecewise linear between consecutive waypoints",
+    "hub_centres_m": [
+      [
+        2000.0,
+        2000.0
+      ],
+      [
+        8000.0,
+        2000.0
+      ],
+      [
+        2000.0,
+        8000.0
+      ],
+      [
+        8000.0,
+        8000.0
+      ]
+    ],
+    "hub_sampling_weights": [
+      0.7,
+      0.1,
+      0.1,
+      0.1
+    ],
+    "average_segment_speed_mps": 11.408008,
+    "minimum_segment_speed_mps": 9.080113,
+    "maximum_segment_speed_mps": 15.119586,
+    "csv_file": "trajectories_highly_clustered.csv"
+  }
+]
